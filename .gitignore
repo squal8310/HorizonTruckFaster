@@ -1,0 +1,8 @@
+target/
+*.log
+.idea/
+*.iml
+.DS_Store
+
+# Script interno de la VM, no publicar
+setup-maven-proxy.sh

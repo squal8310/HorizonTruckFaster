@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Arquitectura — Logistica Terrestre con Spring Cloud</title>
+<style>
+  @page { size: A4; margin: 16mm 16mm 14mm 16mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Liberation Sans', 'Noto Sans', sans-serif; color: #1a1a1a; font-size: 11pt; line-height: 1.45; margin: 0; }
+  .cover { background: #0d0d0d; color: #f5f5f5; border: 3px solid #c9a227; border-radius: 10px; padding: 30px; margin-bottom: 22px; }
+  .cover .kicker { color: #c9a227; letter-spacing: 3px; font-size: 10pt; text-transform: uppercase; margin: 0 0 10px; }
+  .cover h1 { margin: 0 0 8px; font-size: 24pt; line-height: 1.15; }
+  .cover h1 span { color: #c9a227; }
+  .cover p { margin: 6px 0 0; font-size: 11pt; color: #d9d9d9; }
+  .cover .rule { height: 2px; background: #c9a227; margin: 14px 0; }
+  h2 { color: #0d0d0d; border-left: 6px solid #c9a227; background: #f7f1dd; padding: 8px 12px; font-size: 13.5pt; margin: 26px 0 12px; page-break-after: avoid; }
+  h3 { color: #8a6d1b; font-size: 11.5pt; margin: 18px 0 6px; page-break-after: avoid; }
+  p { margin: 6px 0; }
+  code { font-family: 'Liberation Mono', monospace; font-size: 9.5pt; background: #f0f0f0; padding: 0 4px; border-radius: 3px; }
+  pre { background: #0d0d0d; color: #f5d76e; padding: 10px 12px; border-radius: 6px; font-size: 9pt; margin: 8px 0; line-height: 1.35; white-space: pre-wrap; word-break: break-word; }
+  pre code { background: none; padding: 0; color: inherit; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 10pt; }
+  th { background: #0d0d0d; color: #c9a227; text-align: left; padding: 6px 8px; }
+  td { border: 1px solid #ddd; padding: 6px 8px; vertical-align: top; }
+  tr:nth-child(even) td { background: #faf6e8; }
+  .box { border: 2px solid #c9a227; border-radius: 8px; padding: 10px 14px; margin: 10px 0; background: #fdfaf0; }
+  .footer { text-align: center; color: #888; font-size: 9pt; margin-top: 16px; }
+  ul { margin: 6px 0; padding-left: 20px; }
+  li { margin: 3px 0; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <p class="kicker">Documentacion de arquitectura</p>
+  <h1>Logistica Terrestre<br><span>Microservicios con Spring Cloud</span></h1>
+  <div class="rule"></div>
+  <p>Ejemplo sencillo de una empresa que transporta mercancia con tractocamiones: envios, flota y rastreo en vivo, con un ejemplo de resiliencia. Spring Boot 3.3.5, Spring Cloud 2023.0.3, Java 17 y Maven. Proyecto en <code>spring-cloud-logistica</code>.</p>
+</div>
+
+<h2>1. Arquitectura</h2>
+<p>Cinco modulos Maven. El cliente solo habla con el Gateway; los servicios se descubren por Eureka y su configuracion vive en el Config Server.</p>
+<pre>                    +------------------+
+                    |   Config Server  |  puerto 8888
+                    | (config central) |
+                    +--------+---------+
+                             |
+  Cliente --&gt; +--------------+--------------+      +------------------+
+              |  API Gateway (8080)   |-----&gt;| servicio-envios    |
+              |  rutas + Circuit     |      | (8081)             |
+              |  Breaker + fallback  |      |  - GET /envios     |
+              +----------+-----------+      |  - POST /envios    |
+                         |                  |  - GET /envios/{id}|
+              +----------+-----------+      |    /rastreo        |
+              |  Eureka (8761)       |      +---------+----------+
+              |  registro de         |                | Feign + Circuit
+              |  servicios           |                | Breaker (fallback)
+              +----------------------+                v
+                                           +------------------+
+                                           | servicio-flota   |
+                                           | (8082)           |
+                                           |  - GET /unidades |
+                                           |  - GET /unidades |
+                                           |    /{id}/estado  |
+                                           +------------------+</pre>
+
+<table>
+<tr><th>Modulo</th><th>Puerto</th><th>Responsabilidad</th></tr>
+<tr><td><code>config-server</code></td><td>8888</td><td>Configuracion centralizada (perfil native, archivos en <code>classpath:/config</code>).</td></tr>
+<tr><td><code>discovery-server</code></td><td>8761</td><td>Eureka: registro y descubrimiento de servicios. Consola en <code>http://localhost:8761</code>.</td></tr>
+<tr><td><code>api-gateway</code></td><td>8080</td><td>Unica entrada: rutas <code>/envios/**</code> y <code>/flota/**</code>, balanceo por Eureka y Circuit Breaker por ruta con fallback 503.</td></tr>
+<tr><td><code>servicio-envios</code></td><td>8081</td><td>Envios de mercancia (en memoria por ahora). El rastreo llama a flota con OpenFeign + Circuit Breaker.</td></tr>
+<tr><td><code>servicio-flota</code></td><td>8082</td><td>Tractocamiones: lista, detalle y estado en vivo de cada unidad.</td></tr>
+</table>
+<p>Por que asi: cada pieza tiene una sola responsabilidad y se puede escalar o cambiar por separado. El Gateway esconde la topologia interna; Eureka evita quemar URLs y puertos en el codigo; el Config Server deja cambiar puertos y umbrales sin recompilar.</p>
+
+<h2>2. Endpoints publicados</h2>
+<p>Todos se consumen por el Gateway (<code>http://localhost:8080</code>). Verificados el 2026-12-10 con el stack levantado: todos respondieron 200 con datos reales.</p>
+<table>
+<tr><th>Metodo</th><th>Endpoint</th><th>Descripcion</th></tr>
+<tr><td>GET</td><td><code>/envios</code></td><td>Lista todos los envios.</td></tr>
+<tr><td>GET</td><td><code>/envios/ENV-001</code></td><td>Un envio por id. 404 si no existe.</td></tr>
+<tr><td>POST</td><td><code>/envios</code></td><td>Crea un envio (JSON con origen, destino, unidadId y descripcion). Responde 201.</td></tr>
+<tr><td>GET</td><td><code>/envios/ENV-001/rastreo</code></td><td>Rastreo: envio + estado en vivo de su unidad (ver seccion 3).</td></tr>
+<tr><td>GET</td><td><code>/flota/unidades</code></td><td>Lista los tractocamiones.</td></tr>
+<tr><td>GET</td><td><code>/flota/unidades/TRAC-01</code></td><td>Una unidad por id.</td></tr>
+<tr><td>GET</td><td><code>/flota/unidades/TRAC-01/estado</code></td><td>Estado en vivo de la unidad: estado, ubicacion, chofer y velocidad.</td></tr>
+</table>
+
+<h3>Ejemplos verificados</h3>
+<p><b>GET /envios</b> (recortado a un elemento):</p>
+<pre><code>{"id":"ENV-001","origen":"Chiconcuac, MEX","destino":"Guadalajara, JAL",
+ "unidadId":"TRAC-01","descripcion":"Barbacoa y productos refrigerados",
+ "estado":"EN_CAMINO"}</code></pre>
+<p><b>POST /envios</b> con <code>{"origen":"Chiconcuac, MEX","destino":"Puebla, PUE","unidadId":"TRAC-03","descripcion":"Carga general"}</code>:</p>
+<pre><code>{"id":"ENV-003","origen":"Chiconcuac, MEX","destino":"Puebla, PUE",
+ "unidadId":"TRAC-03","descripcion":"Carga general","estado":"RECIBIDO"}</code></pre>
+<p><b>GET /flota/unidades/TRAC-01/estado</b>:</p>
+<pre><code>{"unidadId":"TRAC-01","estado":"EN_RUTA","ubicacion":"Km 120, Autopista MEX-QRO",
+ "chofer":"Mario Martinez","velocidadKmh":85,"placas":"12-AB-3C"}</code></pre>
+<p>Datos semilla: 2 envios (ENV-001 a Guadalajara en la TRAC-01, ENV-002 a Monterrey en la TRAC-02) y 3 unidades (TRAC-01 Kenworth T680 en ruta, TRAC-02 Freightliner Cascadia en patio, TRAC-03 Volvo VNL 860 en mantenimiento).</p>
+
+<h2>3. Ejemplo de resiliencia</h2>
+<p>El caso es el rastreo: <code>GET /envios/{id}/rastreo</code> combina el envio con el estado en vivo de la unidad, llamando a <code>servicio-flota</code> con OpenFeign. Si flota se cae, el envio no debe caerse con el.</p>
+<h3>Nivel 1 — Circuit Breaker en servicio-envios</h3>
+<p>La llamada a flota va envuelta en un Circuit Breaker de Resilience4j (instancia <code>flota</code>, creado con <code>CircuitBreakerFactory</code>). Configuracion: ventana de 5 llamadas, se abre con 50% de fallos y espera 10 s antes de probar de nuevo. Cuando esta abierto (o la llamada falla), entra el fallback y responde el envio con la unidad marcada <code>NO_DISPONIBLE</code>.</p>
+<p>Respuesta real verificada con <code>servicio-flota</code> apagado (6 intentos, todos iguales):</p>
+<pre><code>{"envioId":"ENV-001","origen":"Chiconcuac, MEX","destino":"Guadalajara, JAL",
+ "estadoEnvio":"EN_CAMINO",
+ "unidad":{"estado":"NO_DISPONIBLE",
+           "mensaje":"Flota no responde por el momento, se muestra el ultimo estado conocido"}}</code></pre>
+<p>Con flota arriba, el mismo endpoint trae el estado en vivo (<code>EN_RUTA</code>, Km 120, 85 km/h). El usuario siempre recibe respuesta: degradada, no un 500.</p>
+<h3>Nivel 2 — Circuit Breaker en el Gateway</h3>
+<p>Cada ruta del Gateway tiene su propio Circuit Breaker (<code>enviosCB</code>, <code>flotaCB</code>) con <code>fallbackUri</code> a <code>/fallback/envios</code> y <code>/fallback/flota</code>. Si un servicio esta caido, el Gateway responde 503 con un JSON claro, tambien verificado:</p>
+<pre><code>{"error":"SERVICIO_NO_DISPONIBLE",
+ "mensaje":"El servicio de flota no responde por el momento, intenta de nuevo mas tarde"}</code></pre>
+<div class="box"><b>Idea clave:</b> el fallo de un servicio no se propaga en cascada. El rastreo se degrada (muestra el ultimo estado conocido) y el Gateway responde 503 controlado en lugar de dejar la peticion colgada o tumbar al cliente.</div>
+
+<h2>4. Como correrlo</h2>
+<p>Requisitos: Java 17 y Maven 3.9. Primero compilar todo desde la raiz del proyecto:</p>
+<pre><code>mvn clean package -DskipTests</code></pre>
+<p>Luego levantar en terminales separadas, en este orden (cada modulo tarda unos segundos):</p>
+<pre><code>cd config-server     &amp;&amp; mvn spring-boot:run
+cd discovery-server  &amp;&amp; mvn spring-boot:run
+cd servicio-flota    &amp;&amp; mvn spring-boot:run
+cd servicio-envios   &amp;&amp; mvn spring-boot:run
+cd api-gateway       &amp;&amp; mvn spring-boot:run</code></pre>
+<p>O con los jars ya compilados: <code>java -jar config-server/target/config-server-1.0.0.jar</code> (igual con cada modulo). Esperar unos 30 segundos a que Eureka propague el registro antes de probar el Gateway. Consola de Eureka: <code>http://localhost:8761</code>.</p>
+<p>Probar la resiliencia: con todo arriba, pedir <code>GET /envios/ENV-001/rastreo</code>; luego apagar <code>servicio-flota</code> y repetir la llamada varias veces: entra el fallback con <code>NO_DISPONIBLE</code>.</p>
+
+<h2>5. Estructura del proyecto</h2>
+<pre><code>spring-cloud-logistica/
+  pom.xml                     (padre: Spring Boot 3.3.5, Spring Cloud 2023.0.3, Java 17)
+  config-server/              (8888, perfil native, config en src/main/resources/config/)
+  discovery-server/           (8761, Eureka)
+  api-gateway/                (8080, rutas + Circuit Breaker + FallbackController)
+  servicio-envios/            (8081, EnvioController, EnvioService, FlotaClient Feign)
+  servicio-flota/             (8082, UnidadController)
+  README.md                   (guia rapida: arranque, endpoints, resiliencia, evolucion)
+  docs/                       (este documento y su fuente HTML)</code></pre>
+<p>Los datos hoy viven en memoria (listas semilla en cada servicio). Es a proposito: primero la arquitectura y la comunicacion entre servicios, luego la persistencia.</p>
+
+<h2>6. Evolucion (proximos pasos)</h2>
+<ul>
+<li><b>Base de datos con Spring Data JPA:</b> envios y unidades persistentes (H2 para practicar, luego MySQL o Postgres). El <code>EnvioService</code> cambia su mapa en memoria por un repositorio, sin tocar los endpoints.</li>
+<li><b>Seguridad con Spring Security + JWT en el Gateway:</b> login, roles (operador, cliente) y el Gateway validando el token antes de enrutar.</li>
+<li><b>Mensajeria asincrona con Kafka:</b> eventos del envio (creado, en camino, entregado) que otros servicios consumen; la base del rastreo en tiempo real.</li>
+<li><b>Trazado distribuido con Micrometer Tracing + Zipkin:</b> seguir una peticion del Gateway a envios y a flota con un solo trace id.</li>
+<li><b>Docker y docker-compose:</b> un comando para levantar los cinco modulos con sus puertos.</li>
+<li><b>Mas dominio:</b> rutas, clientes, tarifas por kilometro, mantenimientos de unidades y alertas cuando una unidad entra a taller.</li>
+</ul>
+
+<p class="footer">Logistica Terrestre — Spring Cloud · Documento generado el 10 de diciembre de 2026 · Endpoints y resiliencia verificados con el stack en ejecucion.</p>
+</body>
+</html>

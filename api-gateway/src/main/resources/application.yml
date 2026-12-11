@@ -1,0 +1,55 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  config:
+    import: optional:configserver:http://localhost:8888
+  cloud:
+    gateway:
+      routes:
+        - id: envios
+          uri: lb://servicio-envios
+          predicates:
+            - Path=/envios/**
+          filters:
+            - name: CircuitBreaker
+              args:
+                name: enviosCB
+                fallbackUri: forward:/fallback/envios
+        - id: flota
+          uri: lb://servicio-flota
+          predicates:
+            - Path=/flota/**
+          filters:
+            - RewritePath=/flota/(?<segment>.*), /${segment}
+            - name: CircuitBreaker
+              args:
+                name: flotaCB
+                fallbackUri: forward:/fallback/flota
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka
+  instance:
+    hostname: localhost
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      enviosCB:
+        sliding-window-size: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+      flotaCB:
+        sliding-window-size: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway
